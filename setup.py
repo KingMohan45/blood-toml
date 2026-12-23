@@ -56,12 +56,13 @@ class BloodBuildExt(_build_ext):
             fetch_cmd = [blood_bin, "pkg", "fetch"]
             print(f"Fetching Blood deps: {' '.join(fetch_cmd)}", flush=True)
             subprocess.run(fetch_cmd, cwd=str(ROOT), env=env, check=True)
+        lto = os.environ.get("BLOOD_LTO") or ("thin" if sys.platform == "darwin" else "off")
         cmd = [
             blood_bin,
             "build",
             "blood_toml",
             "--release",
-            "--lto=thin",
+            f"--lto={lto}",
             "--emit",
             "staticlib",
             "--emit-header",
