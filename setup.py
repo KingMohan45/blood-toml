@@ -35,6 +35,8 @@ def find_blood_bin() -> str:
 
 def configure_env() -> dict[str, str]:
     env = os.environ.copy()
+    if not env.get("BLOOD_CPU"):
+        env.pop("BLOOD_CPU", None)
     if sys.platform == "darwin" and platform.machine() == "arm64":
         env.setdefault("MACOSX_DEPLOYMENT_TARGET", "15.0")
     return env
@@ -50,6 +52,10 @@ class BloodBuildExt(_build_ext):
         BUILD_DIR.mkdir(parents=True, exist_ok=True)
         INCLUDE_DIR.mkdir(parents=True, exist_ok=True)
         env = configure_env()
+        if (ROOT / "package.lock").is_file():
+            fetch_cmd = [blood_bin, "pkg", "fetch"]
+            print(f"Fetching Blood deps: {' '.join(fetch_cmd)}", flush=True)
+            subprocess.run(fetch_cmd, cwd=str(ROOT), env=env, check=True)
         cmd = [
             blood_bin,
             "build",
