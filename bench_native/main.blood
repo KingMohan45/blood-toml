@@ -1,0 +1,161 @@
+namespace bench_native;
+
+fn count_top(v: toml.Value) -> u64 {
+    match v {
+        .Table(entries) => entries.len(),
+        .Array(items) => items.len(),
+        _ => 1u64,
+    }
+}
+
+fn median_u64(mut xs: Vec<u64>) -> u64 {
+    xs.sort()
+    let n = xs.len()
+    if n == 0u64 { return 0u64 }
+    xs[n / 2u64]
+}
+
+fn min_u64(xs: Vec<u64>) -> u64 {
+    if xs.len() == 0u64 { return 0u64 }
+    let m: u64 = xs[0]
+    for i in 1..xs.len() {
+        if xs[i] < m { m = xs[i] }
+    }
+    m
+}
+
+fn fmt_mbs(bytes: u64, ns: u64) -> str {
+    if ns == 0u64 { return "inf" }
+    let mbs: f64 = (bytes.to_f64() * 1000.0) / ns.to_f64()
+    let tenths: u64 = (mbs * 10.0 + 0.5).to_u64()
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    "$whole.$frac"
+}
+
+fn fmt_ms(ns: u64) -> str {
+    let us_tenths: u64 = (ns + 50u64) / 100u64
+    let whole_ms: u64 = us_tenths / 10000u64
+    let rem: u64 = us_tenths % 10000u64
+    let s = "$whole_ms."
+    if rem < 10u64 { s.push("000") }
+    else if rem < 100u64 { s.push("00") }
+    else if rem < 1000u64 { s.push("0") }
+    s.push_u64(rem)
+    s
+}
+
+fn run_one(
+    name: str,
+    path: str,
+    edit_path: str,
+    edit_val: str,
+    trials: u64,
+    iters: u64,
+) needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("read failed: $path")
+            return
+        }
+    }
+    let size: u64 = raw.len()
+    let data: [u8] = raw.view_of()
+    let text = std.text.from_utf8(raw.clone()) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("utf8 failed: $name")
+            return
+        }
+    }
+
+    // Warmup
+    let sink: u64 = 0u64
+    let v0 = toml.parse_bytes(data) catch { e => { std.sys.Stdio.eprintln("parse fail $name: ${e.msg}"); return } }
+    sink = sink.wrapping_add(count_top(v0))
+    toml.check_bytes(data) catch { e => { std.sys.Stdio.eprintln("check fail $name: ${e.msg}"); return } }
+    let sv0 = toml.set_value(text, edit_path, edit_val) catch { e => { std.sys.Stdio.eprintln("set_value fail $name ($edit_path)"); return } }
+    sink = sink.wrapping_add(sv0.len())
+    let f0 = toml.format(text) catch { e => { std.sys.Stdio.eprintln("format fail $name: ${e.msg}"); return } }
+    sink = sink.wrapping_add(f0.len())
+
+    // parse_bytes
+    let t_parse: Vec<u64> = Vec.with_capacity(trials)
+    for _t in 0..trials {
+        let t0 = std.perf.now_ns()
+        for _i in 0..iters {
+            let v = toml.parse_bytes(data) catch { _ => return }
+            sink = sink.wrapping_add(count_top(v))
+        }
+        let t1 = std.perf.now_ns()
+        t_parse.push((t1 - t0) / iters)
+    }
+
+    // check_bytes
+    let t_check: Vec<u64> = Vec.with_capacity(trials)
+    for _t in 0..trials {
+        let t0 = std.perf.now_ns()
+        for _i in 0..iters {
+            toml.check_bytes(data) catch { _ => return }
+            sink = sink.wrapping_add(1u64)
+        }
+        let t1 = std.perf.now_ns()
+        t_check.push((t1 - t0) / iters)
+    }
+
+    // set_value
+    let t_set: Vec<u64> = Vec.with_capacity(trials)
+    for _t in 0..trials {
+        let t0 = std.perf.now_ns()
+        for _i in 0..iters {
+            let out = toml.set_value(text, edit_path, edit_val) catch { _ => return }
+            sink = sink.wrapping_add(out.len())
+        }
+        let t1 = std.perf.now_ns()
+        t_set.push((t1 - t0) / iters)
+    }
+
+    // format
+    let t_fmt: Vec<u64> = Vec.with_capacity(trials)
+    for _t in 0..trials {
+        let t0 = std.perf.now_ns()
+        for _i in 0..iters {
+            let out = toml.format(text) catch { _ => return }
+            sink = sink.wrapping_add(out.len())
+        }
+        let t1 = std.perf.now_ns()
+        t_fmt.push((t1 - t0) / iters)
+    }
+
+    t_parse.sort()
+    let p_min = t_parse[0]
+    let p_med = t_parse[t_parse.len() / 2u64]
+    t_check.sort()
+    let c_min = t_check[0]
+    let c_med = t_check[t_check.len() / 2u64]
+    t_set.sort()
+    let s_min = t_set[0]
+    let s_med = t_set[t_set.len() / 2u64]
+    t_fmt.sort()
+    let f_min = t_fmt[0]
+    let f_med = t_fmt[t_fmt.len() / 2u64]
+
+    let line = "$name,$size,${fmt_mbs(size, p_med)},${fmt_mbs(size, p_min)},${fmt_ms(p_med)},${fmt_mbs(size, c_med)},${fmt_mbs(size, c_min)},${fmt_ms(c_med)},${fmt_mbs(size, s_med)},${fmt_mbs(size, s_min)},${fmt_ms(s_med)},${fmt_mbs(size, f_med)},${fmt_mbs(size, f_min)},${fmt_ms(f_med)},$sink\n"
+    try { std.sys.Stdio.write_out(line)? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let hdr = "corpus,bytes,parse_med_mbs,parse_max_mbs,parse_med_ms,check_med_mbs,check_max_mbs,check_med_ms,set_med_mbs,set_max_mbs,set_med_ms,fmt_med_mbs,fmt_max_mbs,fmt_med_ms,sink\n"
+        try { std.sys.Stdio.write_out(hdr)? } catch { std.sys.IoError { .. } => () }
+        let d = std.os.args().get_cloned(0) ?? "../bench/data"
+        run_one("ripgrep_cargo", "$d/ripgrep_cargo.toml", "package.version", "\"16.0.1\"", 7u64, 50u64)
+        run_one("tokio_cargo", "$d/tokio_cargo.toml", "package.version", "\"1.55.1\"", 7u64, 30u64)
+        run_one("ruff_pyproject", "$d/ruff_pyproject.toml", "project.version", "\"0.17.9\"", 7u64, 20u64)
+        run_one("uv_cargo", "$d/uv_cargo.toml", "workspace.package.rust-version", "\"1.99.0\"", 7u64, 20u64)
+        run_one("config_4kb", "$d/config_4kb.toml", "services.svc_0001.port", "9123", 7u64, 40u64)
+        run_one("config_100kb", "$d/config_100kb.toml", "services.svc_0046.port", "9123", 7u64, 5u64)
+        run_one("config_comment_100kb", "$d/config_comment_100kb.toml", "services.svc_0032.port", "9123", 7u64, 5u64)
+        run_one("config_1mb", "$d/config_1mb.toml", "services.svc_0477.port", "9123", 5u64, 1u64)
+    }
+    0u8
+}

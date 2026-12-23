@@ -1,0 +1,16 @@
+include lib.blood
+include package.blood
+include package.lock
+include setup.py
+include pyproject.toml
+include LICENSE
+include THIRD_PARTY_NOTICES.md
+include README.md
+recursive-include csrc *.c
+recursive-include blood_toml *.py *.pyi py.typed
+recursive-exclude .blood *
+recursive-exclude .venv *
+recursive-exclude build *
+recursive-exclude dist *
+recursive-exclude bench/data *
+global-exclude *.so *.a *.o *.dylib *.pyc __pycache__

@@ -1,0 +1,6 @@
+Package {
+    name: "bench_native"
+    version: "0.1.0"
+    entry: "bench_native.main"
+    deps: [Dep { name: "toml", source: .Blood }]
+}

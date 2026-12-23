@@ -1,0 +1,177 @@
+extern service PyBridge {
+    fn bt_bool(v: u8) -> u64 = "bt_bool"
+    fn bt_int_i64(v: i64) -> u64 = "bt_int_i64"
+    fn bt_float(v: f64) -> u64 = "bt_float"
+    fn bt_str(b: [u8]) -> u64 = "bt_str"
+    fn bt_datetime(raw: [u8], kind: u8) -> u64 = "bt_datetime"
+    fn bt_dict_new() -> u64 = "bt_dict_new"
+    fn bt_dict_set(dict: u64, key: [u8], val: u64) -> i32 = "bt_dict_set"
+    fn bt_dict_set_int(dict: u64, key: [u8], v: i64) -> i32 = "bt_dict_set_int"
+    fn bt_dict_set_float(dict: u64, key: [u8], v: f64) -> i32 = "bt_dict_set_float"
+    fn bt_dict_set_bool(dict: u64, key: [u8], v: u8) -> i32 = "bt_dict_set_bool"
+    fn bt_dict_set_str(dict: u64, key: [u8], val: [u8]) -> i32 = "bt_dict_set_str"
+    fn bt_dict_set_dt(dict: u64, key: [u8], raw: [u8], kind: u8) -> i32 = "bt_dict_set_dt"
+    fn bt_stack_mark() -> u64 = "bt_stack_mark"
+    fn bt_stack_push(val: u64) -> i32 = "bt_stack_push"
+    fn bt_stack_push_int(v: i64) -> i32 = "bt_stack_push_int"
+    fn bt_stack_push_float(v: f64) -> i32 = "bt_stack_push_float"
+    fn bt_stack_push_bool(v: u8) -> i32 = "bt_stack_push_bool"
+    fn bt_stack_push_str(b: [u8]) -> i32 = "bt_stack_push_str"
+    fn bt_stack_push_dt(raw: [u8], kind: u8) -> i32 = "bt_stack_push_dt"
+    fn bt_stack_finish_list(mark: u64) -> u64 = "bt_stack_finish_list"
+    fn bt_stack_unwind(mark: u64) = "bt_stack_unwind"
+    fn bt_decref(obj: u64) = "bt_decref"
+    fn bt_set_result_str(b: [u8]) -> i32 = "bt_set_result_str"
+    fn bt_set_error(kind: u8, msg: [u8], line: u64, col: u64, offset: u64) = "bt_set_error"
+}
+
+fn spec_from_u8(s: u8) -> toml.Spec {
+    if s == 1u8 { .V1_0 } else { .V1_1 }
+}
+
+fn date_kind_u8(k: toml.DateKind) -> u8 {
+    match k {
+        .OffsetDateTime => 0u8,
+        .LocalDateTime => 1u8,
+        .LocalDate => 2u8,
+        .LocalTime => 3u8,
+    }
+}
+
+fn emit_value(move v: toml.Value) -> u64 needs { PyBridge } {
+    match move v {
+        .Str { v: s } => PyBridge.bt_str(s),
+        .Int { v: n } => PyBridge.bt_int_i64(n),
+        .Float { v: f } => PyBridge.bt_float(f),
+        .Bool { v: b } => PyBridge.bt_bool(if b { 1u8 } else { 0u8 }),
+        .DateTime { raw, kind } => PyBridge.bt_datetime(raw, date_kind_u8(kind)),
+        .Array { items } => {
+            let mark = PyBridge.bt_stack_mark()
+            for item in move items {
+                let rc: i32 = match move item {
+                    .Str { v: s } => PyBridge.bt_stack_push_str(s),
+                    .Int { v: n } => PyBridge.bt_stack_push_int(n),
+                    .Float { v: f } => PyBridge.bt_stack_push_float(f),
+                    .Bool { v: b } => PyBridge.bt_stack_push_bool(if b { 1u8 } else { 0u8 }),
+                    .DateTime { raw, kind } => PyBridge.bt_stack_push_dt(raw, date_kind_u8(kind)),
+                    other => {
+                        let child = emit_value(move other)
+                        if child == 0u64 {
+                            PyBridge.bt_stack_unwind(mark)
+                            return 0u64
+                        }
+                        PyBridge.bt_stack_push(child)
+                    }
+                }
+                if rc != 0i32 {
+                    PyBridge.bt_stack_unwind(mark)
+                    return 0u64
+                }
+            }
+            PyBridge.bt_stack_finish_list(mark)
+        }
+        .Table { entries } => {
+            let dict = PyBridge.bt_dict_new()
+            if dict == 0u64 { return 0u64 }
+            for entry in move entries {
+                let k = entry.key
+                let rc: i32 = match move entry.value {
+                    .Str { v: s } => PyBridge.bt_dict_set_str(dict, k, s),
+                    .Int { v: n } => PyBridge.bt_dict_set_int(dict, k, n),
+                    .Float { v: f } => PyBridge.bt_dict_set_float(dict, k, f),
+                    .Bool { v: b } => PyBridge.bt_dict_set_bool(dict, k, if b { 1u8 } else { 0u8 }),
+                    .DateTime { raw, kind } => PyBridge.bt_dict_set_dt(dict, k, raw, date_kind_u8(kind)),
+                    other => {
+                        let child = emit_value(move other)
+                        if child == 0u64 {
+                            PyBridge.bt_decref(dict)
+                            return 0u64
+                        }
+                        PyBridge.bt_dict_set(dict, k, child)
+                    }
+                }
+                if rc != 0i32 {
+                    PyBridge.bt_decref(dict)
+                    return 0u64
+                }
+            }
+            dict
+        }
+    }
+}
+
+@export("blood_toml_loads")
+pub fn blood_toml_loads(data: [u8], spec_code: u8) -> u64 needs { PyBridge } {
+    let spec = spec_from_u8(spec_code)
+    let doc = toml.parse_bytes_with(data, spec) catch {
+        e => {
+            PyBridge.bt_set_error(0u8, e.msg, e.line, e.col, e.offset)
+            return 0u64
+        }
+    }
+    emit_value(move doc)
+}
+
+@export("blood_toml_check")
+pub fn blood_toml_check(data: [u8], spec_code: u8) -> i32 {
+    let spec = spec_from_u8(spec_code)
+    toml.check_bytes_with(data, spec) catch {
+        _ => return 0i32
+    }
+    1i32
+}
+
+@export("blood_toml_set_value")
+pub fn blood_toml_set_value(
+    src: [u8],
+    path_bytes: [u8],
+    val_bytes: [u8],
+    spec_code: u8,
+) -> i32 needs { PyBridge } {
+    let spec = spec_from_u8(spec_code)
+    let path_str = toml.decode_utf8(path_bytes) catch {
+        e => {
+            PyBridge.bt_set_error(0u8, e.msg, e.line, e.col, e.offset)
+            return -1i32
+        }
+    }
+    let val_str = toml.decode_utf8(val_bytes) catch {
+        e => {
+            PyBridge.bt_set_error(0u8, e.msg, e.line, e.col, e.offset)
+            return -1i32
+        }
+    }
+    let ops: Vec<toml.EditOp> = [.Set { path: path_str, raw_value: val_str, as_string: false }]
+    let out = toml.edit_bytes_with(src, ops.view_of(), spec) catch {
+        err => {
+            match err {
+                .Parse { error: e } => PyBridge.bt_set_error(0u8, e.msg, e.line, e.col, e.offset),
+                .NotFound { path: p } => PyBridge.bt_set_error(1u8, p, 0u64, 0u64, 0u64),
+                .Conflict { path: _, msg: m } => PyBridge.bt_set_error(2u8, m, 0u64, 0u64, 0u64),
+            }
+            return -1i32
+        }
+    }
+    PyBridge.bt_set_result_str(out.view_of())
+}
+
+@export("blood_toml_format")
+pub fn blood_toml_format(
+    src: [u8],
+    indent: u64,
+    sort_keys: u8,
+    spec_code: u8,
+) -> i32 needs { PyBridge } {
+    let opts = toml.FmtOptions {
+        indent,
+        sort_keys: sort_keys != 0u8,
+        spec: spec_from_u8(spec_code),
+    }
+    let out = toml.format_bytes_with(src, opts) catch {
+        e => {
+            PyBridge.bt_set_error(0u8, e.msg, e.line, e.col, e.offset)
+            return -1i32
+        }
+    }
+    PyBridge.bt_set_result_str(out.view_of())
+}
